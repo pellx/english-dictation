@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'com.pellx.dictation'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.pellx.dictation'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// Fixed, checksummed JARs are vendored so the wrapper needs no Maven downloads.
+dependencies {
+    implementation files('libs/Java-WebSocket-1.6.0.jar')
+    implementation files('libs/slf4j-api-2.0.13.jar')
+}
