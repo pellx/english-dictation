@@ -100,6 +100,18 @@
     .key-field input { min-width: 0; width: min(100%, 285px); padding: 9px 10px; border: 1px solid #9bb5ba; border-radius: 7px; font: inherit; }
     .key-hint { margin-top: 7px; font-size: .875rem; color: var(--muted); }
     [hidden] { display: none; }
+    .mode-switch { margin-top: 14px; }
+    .pair-tools { margin-top: 18px; }
+    .pair-tools p { color: var(--muted); font-size: .875rem; }
+    .pair-actions { display: flex; gap: 10px; margin-top: 8px; }
+    .pair-actions button { min-width: 82px; min-height: 44px; }
+    kbd { font: inherit; font-size: .75em; color: var(--muted); margin-inline-start: .5em; }
+    .pair-blank { display: inline-block; white-space: nowrap; }
+    .pair-slot { min-width: 2.35em; min-height: 44px; padding: 0 .2em; font: inherit; line-height: 1.35; color: var(--ink); background: #eff6f7; border-bottom: 2px solid #72959b; }
+    .pair-slot[aria-pressed="true"] { background: #e1f5f1; border-color: var(--teal); outline: 2px solid var(--teal); outline-offset: 2px; }
+    .pair-slot.correct { color: var(--teal); }
+    .pair-slot.incorrect { color: var(--error); }
+    .pair-slot:disabled { opacity: 1; }
     .result:empty { display: none; }
     .result { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
     .result p + p { margin-top: 6px; }
@@ -141,7 +153,8 @@
 <body>
   <main>
     <header>
-      <h1>英文听写</h1>
+      <h1 id="page-title">英文听写</h1>
+      <button type="button" class="next mode-switch" id="mode-switch">IR / RI 专项练习</button>
       <p id="instructions">听完整句子，填入四个词。注意大小写和单复数。Alt+L：有空未填时重播，填完后核对，核对后切题。Alt+N：从头重播。</p>
       <form id="key-form" class="key-form" autocomplete="off">
         <div class="key-field">
@@ -162,6 +175,13 @@
         </div>
         <form id="exercise" aria-describedby="instructions" autocomplete="off">
           <p class="sentence" id="sentence" lang="en"></p>
+          <div class="pair-tools" id="pair-tools" hidden>
+            <p id="pair-position" role="status"></p>
+            <div class="pair-actions" aria-label="选择字母顺序">
+              <button class="next" id="choose-ir" type="button">IR <kbd>I</kbd></button>
+              <button class="next" id="choose-ri" type="button">RI <kbd>R</kbd></button>
+            </div>
+          </div>
           <div class="actions">
             <button class="check" id="check" type="submit" hidden>核对答案</button>
             <button class="check" id="next" type="button" hidden>生成一题</button>
@@ -180,7 +200,7 @@
             <small class="stat-detail" id="overall-detail">完成一题后显示</small>
           </div>
           <div>
-            <span class="stat-label">最近 5 段语音</span>
+            <span class="stat-label" id="recent-label">最近 5 段语音</span>
             <strong class="stat-value" id="recent-accuracy">—</strong>
             <small class="stat-detail" id="recent-detail">按四个空计算</small>
           </div>
@@ -242,6 +262,15 @@ Use the supplied word list, not the example words.`;
     ];
     const storageKey = 'english-dictation-mistakes-v1';
     const statsStorageKey = 'english-dictation-stats-v1';
+    const pairBanks = Object.fromEntries(['ir', 'ri'].map(pair =>
+      [pair, vocabulary.filter(({ en }) => en.includes(pair))]));
+    const pairPrompt = `Write one natural English sentence (8–32 words, ASCII, ending with a period) using all three supplied English words in their given senses. Wrap exactly those three whole words in square brackets, each once. Use their exact spelling, capitalizing only if at the start of the sentence. No other brackets. Output only a JSON object like {"sentence":"Your sentence here."}.`;
+    let pairMode = false;
+    let modeVersion = 0;
+    let activeBlank = 0;
+    let pairSlots = [];
+    let pairAnswers = [];
+    let lastPairWords = [];
     const reviewStorageKey = 'english-dictation-review-v1';
     const voiceStorageKey = 'english-dictation-voices-v1';
     const usageStorageKey = 'english-dictation-usage-v2';
@@ -269,6 +298,12 @@ Use the supplied word list, not the example words.`;
     const keyForm = document.querySelector('#key-form');
     const keyInput = document.querySelector('#api-key');
     const saveKey = document.querySelector('#save-key');
+    const modeSwitch = document.querySelector('#mode-switch');
+    const pairTools = document.querySelector('#pair-tools');
+    const pairPosition = document.querySelector('#pair-position');
+    const recentLabel = document.querySelector('#recent-label');
+    const instructions = document.querySelector('#instructions');
+    const standardInstructions = instructions.textContent;
     const seenWords = new Set();
     const recentQuestions = [];
     const reviewSchedule = new Map();
@@ -331,9 +366,14 @@ Use the supplied word list, not the example words.`;
       return lastVoice;
     }
 
+    const mistakeStore = () => pairMode ? 'english-dictation-ir-ri-mistakes-v1' : storageKey;
+    const statsStore = () => pairMode ? 'english-dictation-ir-ri-stats-v1' : statsStorageKey;
+    const blankCount = () => pairMode ? 3 : 4;
+    const recentLimit = () => pairMode ? 10 : 5;
+
     function loadHistory() {
       try {
-        const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+        const saved = JSON.parse(localStorage.getItem(mistakeStore()) ?? '[]');
         if (!Array.isArray(saved)) return;
         mistakes = saved.filter(item => item && typeof item.entered === 'string' &&
           typeof item.expected === 'string' && typeof item.time === 'number' &&
@@ -345,12 +385,12 @@ Use the supplied word list, not the example words.`;
 
     function loadStats() {
       try {
-        const saved = JSON.parse(localStorage.getItem(statsStorageKey) ?? 'null');
+        const saved = JSON.parse(localStorage.getItem(statsStore()) ?? 'null');
         if (!saved || !Number.isInteger(saved.total) || saved.total < 0 ||
             !Number.isInteger(saved.correct) || saved.correct < 0 || saved.correct > saved.total ||
             !Array.isArray(saved.recent) || saved.recent.some(score =>
-              !Number.isInteger(score) || score < 0 || score > 4)) return;
-        stats = { total: saved.total, correct: saved.correct, recent: saved.recent.slice(-5) };
+              !Number.isInteger(score) || score < 0 || score > blankCount())) return;
+        stats = { total: saved.total, correct: saved.correct, recent: saved.recent.slice(-recentLimit()) };
       } catch {
         showStorageError('无法读取本地正确率。');
       }
@@ -435,20 +475,21 @@ Use the supplied word list, not the example words.`;
 
     function renderStats() {
       overallAccuracy.textContent = stats.total ? `${Math.round(stats.correct / stats.total * 100)}%` : '—';
-      overallDetail.textContent = stats.total ? `${stats.correct} / ${stats.total} 词` : '完成一题后显示';
-      const recentTotal = stats.recent.length * 4;
+      const unit = pairMode ? '空' : '词';
+      overallDetail.textContent = stats.total ? `${stats.correct} / ${stats.total} ${unit}` : '完成一题后显示';
+      const recentTotal = stats.recent.length * blankCount();
       const recentCorrect = stats.recent.reduce((sum, score) => sum + score, 0);
       recentAccuracy.textContent = recentTotal ? `${Math.round(recentCorrect / recentTotal * 100)}%` : '—';
       recentDetail.textContent = recentTotal
-        ? `${stats.recent.length} 题 · ${recentCorrect} / ${recentTotal} 词` : '按四个空计算';
+        ? `${stats.recent.length} 题 · ${recentCorrect} / ${recentTotal} ${unit}` : `按${pairMode ? '三个' : '四个'}空计算`;
     }
 
     function recordStats(correct, total) {
       stats.total += total;
       stats.correct += correct;
-      stats.recent = [...stats.recent, correct].slice(-5);
+      stats.recent = [...stats.recent, correct].slice(-recentLimit());
       try {
-        localStorage.setItem(statsStorageKey, JSON.stringify(stats));
+        localStorage.setItem(statsStore(), JSON.stringify(stats));
       } catch {
         showStorageError('无法保存正确率，新的统计仅在本次打开时保留。');
       }
@@ -538,7 +579,7 @@ Use the supplied word list, not the example words.`;
       return { segments, answers, words };
     }
 
-    function parseModelQuestion(text, candidates) {
+    function parseModelQuestion(text, candidates, validate = validateQuestion) {
       const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
       let data;
       try {
@@ -553,10 +594,10 @@ Use the supplied word list, not the example words.`;
           return null;
         }
       }
-      return validateQuestion(data, candidates);
+      return validate(data, candidates);
     }
 
-    async function requestCompletion(candidates, key, signal) {
+    async function requestCompletion(candidates, key, signal, systemPrompt = prompt) {
       let response;
       try {
         response = await fetch(DEEPSEEK_URL, {
@@ -564,7 +605,7 @@ Use the supplied word list, not the example words.`;
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
           body: JSON.stringify({
             model: 'deepseek-chat',
-            messages: [{ role: 'system', content: prompt }, { role: 'user', content: JSON.stringify(candidates) }],
+            messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: JSON.stringify(candidates) }],
             response_format: { type: 'json_object' },
             temperature: 0.7,
             max_tokens: 400,
@@ -627,7 +668,78 @@ Use the supplied word list, not the example words.`;
       throw new GenerationError(`连续 ${MAX_ATTEMPTS} 次生成失败，已暂停。${reason}`);
     }
 
-    function renderQuestion({ segments, answers, words, audioBlob, audioError, voice }) {
+    function pickPairTargets() {
+      const letterPairs = ['ir', 'ri', Math.random() < .5 ? 'ir' : 'ri'];
+      const targets = new Map();
+      for (const pair of letterPairs) {
+        const eligible = pairBanks[pair].filter(({ en }) => !targets.has(en));
+        const fresh = eligible.filter(({ en }) => !lastPairWords.includes(en));
+        const [word] = sample(fresh.length ? fresh : eligible, 1);
+        targets.set(word.en, { ...word, pair });
+      }
+      return targets;
+    }
+
+    function validatePairQuestion(data, targets) {
+      if (typeof data?.sentence !== 'string') return null;
+      const marked = data.sentence.trim();
+      const answers = Array.from(marked.matchAll(wordMarker), match => match[1]);
+      const words = answers.map(answer => answer.toLowerCase());
+      const full = marked.replace(wordMarker, '$1');
+      if (answers.length !== 3 || new Set(words).size !== 3 || words.some(word => !targets.has(word)) ||
+          full.length > 240 || !englishSentence.test(full) ||
+          full.split(/ +/).length < 8 || full.split(/ +/).length > 32 || /[A-Za-z'\-\]]\[|\][A-Za-z'\-]/.test(marked)) return null;
+      const segments = marked.split(wordMarker).filter((_, index) => index % 2 === 0);
+      const visible = new Set(segments.join(' ').toLowerCase().match(/[a-z]+/g));
+      if (answers.some((answer, index) => {
+        const word = words[index];
+        const beginsSentence = index === 0 && segments[0] === '';
+        const spelling = beginsSentence ? word[0].toUpperCase() + word.slice(1) : word;
+        return answer !== spelling || visible.has(word) || /\d$/.test(segments[index]) || /^\d/.test(segments[index + 1]);
+      })) return null;
+      return { segments, answers, words, pairs: words.map(word => targets.get(word).pair) };
+    }
+
+    async function generatePairQuestion(key, signal) {
+      let reason;
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        if (attempt) await new Promise(resolve => setTimeout(resolve, Math.min(800 * 2 ** (attempt - 1), 8000)));
+        signal.throwIfAborted();
+        const targets = pickPairTargets();
+        const candidates = sample([...targets.values()], 3).map(({ en, zh }) => ({ en, zh }));
+        try {
+          const text = await requestCompletion(candidates, key, signal, pairPrompt);
+          const question = parseModelQuestion(text, targets, validatePairQuestion);
+          if (question) return question;
+          reason = '模型没有给出包含三个指定词的合格例句。';
+        } catch (error) {
+          if (signal.aborted || error.retryable === false) throw error;
+          reason = error instanceof GenerationError ? error.message : '模型没有给出合格的例句。';
+        }
+      }
+      throw new GenerationError(`连续 ${MAX_ATTEMPTS} 次生成失败，已暂停。${reason}`);
+    }
+
+    function selectPairBlank(index, focus = false) {
+      activeBlank = index;
+      pairSlots.forEach((slot, i) => slot.setAttribute('aria-pressed', String(i === index)));
+      pairPosition.textContent = pairAnswers.every(Boolean)
+        ? '三空已选完，按 Enter 或点「核对答案」提交。' : `第 ${index + 1} 空，共 3 空`;
+      if (focus) pairSlots[index].focus();
+    }
+
+    function choosePair(pair, focus = false) {
+      if (!pairMode || checked || nextButton.disabled || !pairSlots.length) return;
+      const slot = pairSlots[activeBlank];
+      pairAnswers[activeBlank] = pair;
+      slot.textContent = pair;
+      slot.setAttribute('aria-label', `第 ${activeBlank + 1} 空：${pair.toUpperCase()}`);
+      const later = pairAnswers.findIndex((answer, index) => !answer && index > activeBlank);
+      const next = later < 0 ? pairAnswers.indexOf('') : later;
+      selectPairBlank(next < 0 ? activeBlank : next, focus);
+    }
+
+    function renderQuestion({ segments, answers, words, pairs, audioBlob, audioError, voice }) {
       resetAudio();
       currentVoice = voice ?? nextVoice();
       voiceName.textContent = `声线：${voiceOptions.find(option => option.id === currentVoice)?.label ?? 'US'}`;
@@ -653,6 +765,33 @@ Use the supplied word list, not the example words.`;
         audio.src = audioUrl;
       }
       if (audioError) audioStatus.textContent = audioError;
+      if (pairs) {
+        pairSlots = [];
+        pairAnswers = ['', '', ''];
+        for (const [index, answer] of answers.entries()) {
+          const pair = pairs[index];
+          const split = answer.toLowerCase().indexOf(pair);
+          const blank = document.createElement('span');
+          blank.className = 'pair-blank';
+          const slot = document.createElement('button');
+          slot.type = 'button';
+          slot.className = 'pair-slot';
+          slot.dataset.pair = pair;
+          slot.dataset.split = split;
+          slot.textContent = '＿';
+          slot.setAttribute('aria-label', `第 ${index + 1} 空，未选择`);
+          slot.addEventListener('click', () => selectPairBlank(index));
+          pairSlots.push(slot);
+          blank.append(answer.slice(0, split), slot, answer.slice(split + 2));
+          const punctuation = segments[index + 1].match(/^[,.;:]/)?.[0] ?? '';
+          blank.append(punctuation);
+          sentence.append(index ? segments[index].replace(/^[,.;:]/, '') : segments[index], blank);
+        }
+        sentence.append(segments.at(-1).replace(/^[,.;:]/, ''));
+        pairTools.hidden = false;
+        selectPairBlank(0);
+        return;
+      }
 
       for (const [index, part] of parts.entries()) {
         if (typeof part === 'string') {
@@ -677,6 +816,7 @@ Use the supplied word list, not the example words.`;
     }
 
     let prefetch = null;
+    let foreground = null;
 
     function showQuestionError(error) {
       questionStatus.classList.add('error');
@@ -685,7 +825,10 @@ Use the supplied word list, not the example words.`;
     }
 
     async function prepareQuestion(controller, blockedWords, requiredWords, targetNumber) {
-      const question = await generateQuestion(apiKey, blockedWords, controller.signal, requiredWords);
+      const question = pairMode
+        ? await generatePairQuestion(apiKey, controller.signal)
+        : await generateQuestion(apiKey, blockedWords, controller.signal, requiredWords);
+      controller.signal.throwIfAborted();
       const text = question.segments.map((segment, index) =>
         segment + (question.answers[index] ?? '')).join('');
       const voice = nextVoice();
@@ -724,8 +867,9 @@ Use the supplied word list, not the example words.`;
 
     async function newQuestion() {
       if (!apiKey || nextButton.disabled) return;
+      const version = modeVersion;
       let retrySkippedReview = false;
-      if (fullSentence && !checked) {
+      if (!pairMode && fullSentence && !checked) {
         for (const part of parts) {
           if (typeof part === 'string') continue;
           const due = reviewSchedule.get(part.word);
@@ -750,25 +894,34 @@ Use the supplied word list, not the example words.`;
       try {
         const pending = prefetch ?? startPrefetch();
         prefetch = null;
+        foreground = pending.controller;
         const question = await pending.promise;
-        questionNumber = question.number ?? questionNumber + 1;
-        recentQuestions.push(question.words);
-        if (recentQuestions.length > 10) recentQuestions.shift();
-        seenWords.clear();
-        for (const words of recentQuestions) {
-          for (const word of words) seenWords.add(word);
+        if (version !== modeVersion) return;
+        if (pairMode) {
+          lastPairWords = question.words;
+        } else {
+          questionNumber = question.number ?? questionNumber + 1;
+          recentQuestions.push(question.words);
+          if (recentQuestions.length > 10) recentQuestions.shift();
+          seenWords.clear();
+          for (const words of recentQuestions) {
+            for (const word of words) seenWords.add(word);
+          }
+          saveReview();
         }
-        saveReview();
         renderQuestion(question);
         questionStatus.textContent = '';
         startPrefetch();
         playButton.focus();
         if (question.audioBlob) playSentence();
       } catch (error) {
-        showQuestionError(error);
+        if (version === modeVersion) showQuestionError(error);
       } finally {
-        nextButton.disabled = false;
-        saveKey.disabled = false;
+        if (version === modeVersion) {
+          foreground = null;
+          nextButton.disabled = false;
+          saveKey.disabled = false;
+        }
       }
     }
 
@@ -871,8 +1024,65 @@ Use the supplied word list, not the example words.`;
       playSentence();
     }
 
+    function saveMistakes(errors) {
+      if (!errors.length) return;
+      mistakes.unshift(...errors);
+      try {
+        localStorage.setItem(mistakeStore(), JSON.stringify(mistakes));
+        storageStatus.hidden = true;
+      } catch {
+        showStorageError('无法保存到本地，新的错题仅在本次打开时保留。');
+      }
+      renderHistory();
+    }
+
+    function gradePairs() {
+      if (checked || nextButton.disabled || pairSlots.length !== 3) return;
+      const missing = pairAnswers.indexOf('');
+      if (missing >= 0) {
+        selectPairBlank(missing, true);
+        pairPosition.textContent = `请先选择第 ${missing + 1} 空。`;
+        return;
+      }
+      checked = true;
+      const errors = [];
+      const time = Date.now();
+      const wordParts = parts.filter(part => typeof part !== 'string');
+      pairSlots.forEach((slot, index) => {
+        const { answer, word } = wordParts[index];
+        const { pair, split } = slot.dataset;
+        const chosen = pairAnswers[index];
+        const correct = chosen === pair;
+        slot.disabled = true;
+        slot.removeAttribute('aria-pressed');
+        slot.classList.add(correct ? 'correct' : 'incorrect');
+        slot.textContent = answer.slice(Number(split), Number(split) + 2);
+        slot.setAttribute('aria-label', `第 ${index + 1} 空：${correct ? '正确' : '答错'}，答案 ${pair.toUpperCase()}`);
+        if (!correct) {
+          const start = Number(split);
+          const replacement = start === 0 && /^[A-Z]/.test(answer) ? chosen[0].toUpperCase() + chosen[1] : chosen;
+          errors.push({ entered: answer.slice(0, start) + replacement + answer.slice(start + 2), expected: answer, word, time });
+        }
+      });
+      const correct = 3 - errors.length;
+      saveMistakes(errors);
+      recordStats(correct, 3);
+      const summary = document.createElement('p');
+      summary.textContent = `答对 ${correct} / 3。`;
+      const answer = document.createElement('p');
+      answer.className = 'full-sentence';
+      answer.lang = 'en';
+      answer.textContent = fullSentence;
+      result.replaceChildren(summary, answer);
+      pairTools.hidden = true;
+      checkButton.hidden = true;
+      if (!questionStatus.classList.contains('error')) nextButton.textContent = '下一题';
+      nextButton.focus();
+    }
+
     form.addEventListener('submit', event => {
       event.preventDefault();
+      if (pairMode) return gradePairs();
       if (checked || inputs.length !== 4) return;
       checked = true;
       const time = Date.now();
@@ -924,16 +1134,7 @@ Use the supplied word list, not the example words.`;
       }
       saveReview();
 
-      if (errors.length > 0) {
-        mistakes.unshift(...errors);
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(mistakes));
-          storageStatus.hidden = true;
-        } catch {
-          showStorageError('无法保存到本地，新的错题仅在本次打开时保留。');
-        }
-        renderHistory();
-      }
+      saveMistakes(errors);
       if (correctWords.length > 0) recordUsage(correctWords);
       recordStats(correctWords.length, inputs.length);
       const summary = document.createElement('p');
@@ -989,11 +1190,74 @@ Use the supplied word list, not the example words.`;
         newQuestion();
       }
     });
+    modeSwitch.addEventListener('click', () => {
+      const loading = prefetch;
+      prefetch = null;
+      loading?.controller.abort();
+      foreground?.abort();
+      foreground = null;
+      modeVersion++;
+      pairMode = !pairMode;
+      modeSwitch.textContent = pairMode ? '返回四词听写' : 'IR / RI 专项练习';
+      document.querySelector('#page-title').textContent = pairMode ? 'IR / RI 听写' : '英文听写';
+      instructions.textContent = pairMode
+        ? '听句子，为三个词补上缺少的字母。I 选 IR，R 选 RI；选完一空自动跳到下一空。Enter 交卷，交卷后再按 Enter 进入下一题。Alt+N 重播。'
+        : standardInstructions;
+      recentLabel.textContent = pairMode ? '最近 10 题' : '最近 5 段语音';
+      coverageTrack.closest('.coverage').hidden = pairMode;
+      mistakes = [];
+      stats = { total: 0, correct: 0, recent: [] };
+      storageStatus.hidden = true;
+      loadHistory();
+      loadStats();
+      renderHistory();
+      renderStats();
+      resetAudio();
+      audio.removeAttribute('src');
+      audio.load();
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      audioUrl = null;
+      fullSentence = '';
+      inputs = [];
+      parts = [];
+      pairSlots = [];
+      checked = false;
+      sentence.replaceChildren();
+      result.replaceChildren();
+      voiceName.textContent = '';
+      questionStatus.classList.remove('error');
+      questionStatus.textContent = '';
+      playButton.disabled = true;
+      pairTools.hidden = true;
+      checkButton.hidden = true;
+      saveKey.disabled = false;
+      nextButton.disabled = false;
+      nextButton.hidden = !apiKey;
+      nextButton.textContent = '生成一题';
+      if (apiKey) newQuestion();
+    });
+    document.querySelector('#choose-ir').addEventListener('click', () => choosePair('ir'));
+    document.querySelector('#choose-ri').addEventListener('click', () => choosePair('ri'));
     playButton.addEventListener('click', playSentence);
     nextButton.addEventListener('click', newQuestion);
     audio.addEventListener('ended', () => { isPlaying = false; audioStatus.textContent = '朗读结束，可再次播放。'; });
     document.addEventListener('keydown', event => {
-      if (event.altKey && event.key.toLowerCase() === 'l') {
+      const key = event.key.toLowerCase();
+      if (pairMode && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing &&
+          !keyForm.contains(event.target) && event.target !== modeSwitch && fullSentence) {
+        if (key === 'i' || key === 'r' || key === 'enter') {
+          event.preventDefault();
+          if (event.repeat || nextButton.disabled) return;
+          if (key === 'enter') {
+            if (checked) nextButton.click();
+            else form.requestSubmit(checkButton);
+          } else {
+            choosePair(key === 'i' ? 'ir' : 'ri', true);
+          }
+          return;
+        }
+      }
+      if (!pairMode && event.altKey && key === 'l') {
         event.preventDefault();
         if (event.repeat || event.isComposing || nextButton.disabled) return;
         if (inputs.length === 4 && !checked) {

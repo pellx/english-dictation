@@ -25,9 +25,17 @@ npm start
 
 电脑版需要 Node.js 18+。旧版直接双击 `index.html` 保存的浏览器记录不会自动迁移到本地服务地址。
 
+## IR / RI 专项练习
+
+点主页的「IR / RI 专项练习」进入。每题从原词库选三个词，由 DeepSeek 生成一句英文，并用轮换的美式声线朗读。每个词只挖掉 `ir` 或 `ri`，每题必含两种组合，随机决定哪种出现两次。
+
+- 按 `I` 选 `IR`，按 `R` 选 `RI`，或点选屏幕上的按钮。选择后自动定位下一空，也可点回任一空修改。
+- 选完按 `Enter` 核对，再按一次进入下一题；`Alt + N` 重播。下一题和语音在后台预取。
+- 错题记录和全时、最近 10 题正确率与普通听写分开保存；正确率按空计算。
+
 ## Android 版
 
-从 [GitHub Releases](https://github.com/pellx/english-dictation/releases) 下载 `English-Dictation-1.0.0.apk`，在 Android 8.0 或更新版本上安装。系统可能提示允许安装未知来源应用，这是侧载 APK 的正常提示。
+从 [GitHub Releases](https://github.com/pellx/english-dictation/releases) 下载 `English-Dictation-1.1.0.apk`，在 Android 8.0 或更新版本上安装。系统可能提示允许安装未知来源应用，这是侧载 APK 的正常提示。
 
 1. 打开“英文听写”，在页面中填入自己的 DeepSeek API Key。
 2. 点击开始，应用会实时生成题目并准备语音。

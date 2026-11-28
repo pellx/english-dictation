@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version = "1.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,7 +50,7 @@ $zipalign = Join-Path $buildTools.FullName "zipalign.exe"
 $apksigner = Join-Path $buildTools.FullName "apksigner.bat"
 $aligned = Join-Path $releaseDir "English-Dictation-aligned.apk"
 $target = Join-Path $releaseDir "English-Dictation-$Version.apk"
-$keystore = Join-Path $signingFile.DirectoryName $signing.storeFile
+$keystore = Join-Path (Split-Path -Parent $signingFile) $signing.storeFile
 
 & $zipalign -f -p 4 $unsigned $aligned
 if ($LASTEXITCODE -ne 0) { throw "APK alignment failed." }
